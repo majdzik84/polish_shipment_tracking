@@ -25,6 +25,9 @@ ewentualne konflikty w konkretnych fragmentach.
 
 Kod funkcjonalny obejmuje tylko `api_orlen.py` i `helpers.py`.
 Wersja manifestu forka: `1.11.5.3`. Pozostałe zmiany to testy, CI i dokumentacja.
+Przywrócono plik GPL-3.0 `LICENSE` z repozytorium źródłowego stirante, zgodnie
+z licencją wskazaną w README autora. Usunięto z manifestu zależności dostarczane
+przez HA. Pliki tekstowe mają zakończenia LF, aby Windows nie utrudniał merge'ów.
 Nie dołączono danych kont, PIN-ów, prywatnych odpowiedzi API ani tymczasowej
 diagnostyki konkretnej przesyłki. Testy wykorzystują sztuczne identyfikatory.
 
