@@ -92,11 +92,21 @@ def get_raw_status(parcel_data: dict, courier: str) -> str | None:
     if courier == "ups":
         return parcel_data.get("status")
     if courier == "orlen":
+        # Set by the API client only after matching barcode and freshness checks.
+        if parcel_data.get("_public_status"):
+            return parcel_data["_public_status"]
         # Primary signal is the machine status id. ORLEN keeps adding point /
         # *_pudo variants that are not in the table, so when the id is unknown
         # fall back to the human Polish ``statusname`` (always present), which
         # normalize_status() classifies for ORLEN below.
         sid = parcel_data.get("statusid")
+        # Account INTRANSIT covers several stages. This exact description is
+        # the final journey to the pickup point (public event 680), even when
+        # public enrichment is unavailable or rejected by the freshness check.
+        label = parcel_data.get("statusname")
+        if (str(sid or "").strip().upper() == "INTRANSIT"
+                and _normalize_orlen_pl(label) == "handed_out_for_delivery"):
+            return label
         if sid and str(sid).strip().upper() in _STATUS_MAP["orlen"]:
             return sid
         return parcel_data.get("statusname") or sid
@@ -173,6 +183,8 @@ _STATUS_MAP = {
         "WAITING": "created",
         "SENT": "in_transport",
         "INTRANSIT": "in_transport",
+        # Public tracking: parcel on its final journey to the pickup point.
+        "ORLEN_WEB_680": "handed_out_for_delivery",
         "INBOX": "in_transport",
         "SORTINGCENTER": "in_transport",
         "DELIVERYBRANCH": "in_transport",
@@ -452,6 +464,7 @@ def _normalize_orlen_pl(text):
     collected/delivered rule.
     """
     t = str(text or "").lower().translate(str.maketrans("\u0105\u0107\u0119\u0142\u0144\u00f3\u015b\u017c\u017a", "acelnoszz"))
+    t = " ".join(t.split()).rstrip(".")
     if not t:
         return "unknown"
     if "nie" in t and "odebr" in t:
@@ -464,6 +477,14 @@ def _normalize_orlen_pl(text):
         return "exception"
     if any(x in t for x in ["do odbioru", "czeka na odbior", "gotowa do odbior", "oczekuje na odbior", "mozesz odebrac", "odbierz", "awizo"]):
         return "waiting_for_pickup"
+    if t in {
+        "paczka w drodze do punktu odbioru",
+        "twoja paczka jest juz w drodze do punktu odbioru",
+    }:
+        return "handed_out_for_delivery"
+    # A courier collecting a parcel is transport, not collection by its recipient.
+    if "odebran" in t and "przez kuriera" in t:
+        return "in_transport"
     if any(x in t for x in ["odebrana", "odebrano", "odebrane", "dorecz", "dostarcz", "wydano", "wydana"]):
         return "delivered"
     if any(x in t for x in ["przygotowan", "utworzon", "oczekuje na nadanie", "do nadania", "etykiet"]):

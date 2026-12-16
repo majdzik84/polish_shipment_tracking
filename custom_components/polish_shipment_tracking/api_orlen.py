@@ -15,11 +15,21 @@ Reverse-engineered from the app; endpoints verified against the live gateway.
 from __future__ import annotations
 
 import base64
+import asyncio
+import json
+import logging
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import aiohttp
 
 from .api_helpers import request_json
+from .helpers import get_raw_status, normalize_status
+
+_LOGGER = logging.getLogger(__name__)
+_TRACKING_URL = "https://nadaj.orlenpaczka.pl/parcel/api-status"
+_WARSAW = ZoneInfo("Europe/Warsaw")
 
 # Azure AD app credentials embedded in the ORLEN Paczka app (same for every
 # install). Used only to obtain the gateway token the app itself uses.
@@ -43,6 +53,7 @@ class OrlenApi:
         self._device_id = device_id
         self._token = None
         self._token_expires_at = 0.0
+        self._tracking_limit = asyncio.Semaphore(3)
 
     async def _app_token(self) -> str:
         """Return the shared gateway token, refreshing it shortly before expiry."""
@@ -117,7 +128,37 @@ class OrlenApi:
             if receiver_phone != str(self._phone):
                 continue  # outgoing parcel sent by this account
             parcels.append(self._normalize(p))
+        await asyncio.gather(*(self._refresh_public_status(p) for p in parcels))
         return parcels
+
+    async def _refresh_public_status(self, parcel: dict) -> None:
+        """Use a newer public tracking event when the account feed is stale.
+
+        The public endpoint is anonymous: do not send the app bearer token,
+        phone, device id, or collection PIN to it. A failure must not break
+        the account feed or discard its parcels.
+        """
+        barcode = str(parcel.get("barcode") or "")
+        if not barcode or parcel.get("archived"):
+            return
+        if normalize_status(get_raw_status(parcel, "orlen"), "orlen") in {
+            "delivered", "returned", "cancelled"
+        }:
+            return
+        try:
+            async with self._tracking_limit:
+                async with self._session.get(
+                    _TRACKING_URL,
+                    params={"id": barcode, "jsonp": "callback"},
+                    headers={"Cache-Control": "no-store"},
+                    timeout=aiohttp.ClientTimeout(total=10),
+                ) as resp:
+                    resp.raise_for_status()
+                    data = _decode_public_tracking(await resp.text())
+            _apply_public_status(parcel, data)
+        except Exception:
+            # Keep account data unchanged; avoid logging parcel contents/PINs.
+            _LOGGER.debug("ORLEN public tracking unavailable; using account status")
 
     async def get_parcel(self, barcode: str) -> dict | None:
         """Return one parcel by barcode (ORLEN has no single-parcel endpoint)."""
@@ -148,6 +189,7 @@ class OrlenApi:
             "location": location or None,
             "proposed_delivery_date": p.get("proposedDeliveryDate"),
             "archived": bool(p.get("archiveshipment")),
+            "last_update": p.get("lastUpdate"),
             "_raw_response": p,
         }
 
@@ -168,3 +210,70 @@ def _unwrap(data) -> list:
         else:
             return []
     return seen if isinstance(seen, list) else []
+
+
+def _decode_public_tracking(text: str) -> dict:
+    """Decode JSON or the fixed JSONP wrapper without executing JavaScript."""
+    payload = text.strip()
+    if payload.startswith("callback(") and payload.endswith(");"):
+        payload = payload[len("callback("):-2]
+    data = json.loads(payload)
+    if not isinstance(data, dict):
+        raise ValueError("Invalid ORLEN tracking response")
+    return data
+
+
+def _account_update(value) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    # ORLEN's offset-free account timestamps and public dates use local time.
+    return dt.replace(tzinfo=_WARSAW) if dt.tzinfo is None else dt.astimezone(_WARSAW)
+
+
+def _apply_public_status(parcel: dict, data: dict) -> None:
+    """Merge only a newer, recognized event for this exact barcode."""
+    barcode = str(parcel.get("barcode") or "")
+    if data.get("status") != "OK" or str(data.get("truckNo") or "") != barcode:
+        return
+    updated = _account_update(parcel.get("last_update"))
+    if updated is None:
+        return  # Without the account timestamp we cannot prove freshness.
+    history = data.get("history")
+    if not isinstance(history, list) or not history:
+        return
+    events = []
+    for event in history:
+        if not isinstance(event, dict):
+            return
+        try:
+            dt = datetime.strptime(str(event.get("date")), "%d-%m-%Y, %H:%M").replace(tzinfo=_WARSAW)
+        except (ValueError, TypeError):
+            return  # Do not fall back to an older event with an unknown latest date.
+        events.append((dt, event))
+    latest_date = max(dt for dt, _ in events)
+    latest = [event for dt, event in events if dt == latest_date]
+    if len(latest) != 1:
+        return
+    event = latest[0]
+    raw_status = "ORLEN_WEB_680" if str(event.get("code")) == "680" else None
+    # Public dates have minute precision; the account includes seconds. Allow
+    # classification of the same-minute delivery event, without regressing a
+    # pickup/terminal status or accepting an older transport event.
+    same_delivery_minute = (
+        raw_status is not None
+        and latest_date == updated.replace(second=0, microsecond=0)
+        and normalize_status(get_raw_status(parcel, "orlen"), "orlen") == "in_transport"
+    )
+    if latest_date <= updated and not same_delivery_minute:
+        return
+    label = str(event.get("label") or "").strip()
+    if normalize_status(raw_status or label, "orlen") == "unknown":
+        return  # Never select an older recognized event over an unknown latest one.
+    parcel["_public_status"] = raw_status or label
+    parcel["statusname"] = label
+    parcel["public_tracking"] = {
+        "code": event.get("code"), "date": event.get("date"), "label": label
+    }
+
