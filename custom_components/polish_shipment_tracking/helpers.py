@@ -711,4 +711,3 @@ def get_delivery_type(parcel: dict, courier: str) -> str:
         result = _scan_delivery_type_fields(raw if isinstance(raw, dict) else parcel)
 
     return result or DELIVERY_UNKNOWN
-
