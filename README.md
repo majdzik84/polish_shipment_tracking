@@ -1,5 +1,8 @@
 # Polish Shipment Tracking
 
+Fork **majdzik84**, oparty na [radzio/polish_shipment_tracking](https://github.com/radzio/polish_shipment_tracking),
+z poprawkami statusów ORLEN Paczki. [Opis zmian i aktualizowanie bez utraty poprawek](FORK.md).
+
 English version: [README_EN.md](README_EN.md)
 
 ![Shipment Tracking card](images/screenshot.png)
