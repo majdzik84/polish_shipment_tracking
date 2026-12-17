@@ -22,9 +22,11 @@ ewentualne konflikty w konkretnych fragmentach.
   otrzymuje tylko numer paczki i nazwę callbacku, bez telefonu, PIN-u i tokenu.
 - Zachowano oryginalną odpowiedź konta w `raw_response`; `status_raw` może
   zawierać nowszy polski opis lub techniczny kod `ORLEN_WEB_680`.
+- GLS korzysta z dedykowanych dla integracji endpointów `/api/v1/ha/...`
+  zamiast ścieżek `mygls-*`, które GLS zastrzegł dla aplikacji mobilnej.
 
-Kod funkcjonalny obejmuje tylko `api_orlen.py` i `helpers.py`.
-Wersja manifestu forka: `1.11.5.3`. Pozostałe zmiany to testy, CI i dokumentacja.
+Kod funkcjonalny forka obejmuje `api_orlen.py`, `helpers.py` i `api_gls.py`.
+Wersja manifestu forka: `1.11.5.4`. Pozostałe zmiany to testy, CI i dokumentacja.
 Przywrócono plik GPL-3.0 `LICENSE` z repozytorium źródłowego stirante, zgodnie
 z licencją wskazaną w README autora. Usunięto z manifestu zależności dostarczane
 przez HA. Pliki tekstowe mają zakończenia LF, aby Windows nie utrudniał merge'ów.
